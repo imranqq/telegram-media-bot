@@ -30,6 +30,10 @@ services:
       # Трек Spotify ищем сначала на SoundCloud: YouTube блокирует датацентры
       - key: SPOTIFY_SOURCES
         value: "soundcloud,youtube"
+      # Клиенты YouTube для yt-dlp: датацентровые IP часто не пускают web-клиент,
+      # android и tv обходят проверку "я не робот" чаще
+      - key: YT_PLAYER_CLIENT
+        value: "android,tv"
       - key: MAX_CONCURRENT_DOWNLOADS
         value: "1"
       - key: LOG_LEVEL
