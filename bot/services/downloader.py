@@ -44,6 +44,12 @@ YOUTUBE_FALLBACK_NOTICE = (
     "YouTube не отдал звук с сервера бота — не прошла проверка на автоматические запросы.\n"
     "Прислал тот же трек с SoundCloud."
 )
+YOUTUBE_UNAVAILABLE_TEXT = (
+    "YouTube не отдал звук: сервер бота в датацентре, а YouTube требует подтверждения, "
+    "что запрос не автоматический.\n\n"
+    "На SoundCloud этот трек тоже не нашёлся. Пришлите ссылку SoundCloud или Spotify — "
+    "или ролик с другим названием, тогда замена сработает."
+)
 
 # Базы поисковых запросов yt-dlp: к ним добавляется число результатов
 SEARCH_BASE = {"soundcloud": "scsearch", "youtube": "ytsearch"}
@@ -64,6 +70,12 @@ def _is_youtube_target(target: str) -> bool:
 
 class MediaDownloadError(Exception):
     """Ошибка, текст которой можно показать пользователю."""
+
+
+class UserFacingError(MediaDownloadError):
+    """Текст написан для человека и показывается как есть, без перевода ошибок yt-dlp."""
+
+    verbatim = True
 
 
 class OversizeError(MediaDownloadError):
@@ -178,6 +190,10 @@ class MediaDownloader:
                     )
                     if fallback is not None:
                         return fallback
+                    if self._settings.youtube_fallback:
+                        # Замены нет — объясняем причину человеческим языком,
+                        # а не показываем сырой текст yt-dlp
+                        raise UserFacingError(YOUTUBE_UNAVAILABLE_TEXT)
 
                 if len(targets) == 1 and last_error is not None:
                     raise last_error

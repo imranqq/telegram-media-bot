@@ -83,6 +83,9 @@ ERROR_HINTS: tuple[tuple[str, str], ...] = (
 
 def humanize_error(exc: Exception) -> str:
     raw = str(exc).strip()
+    # Тексты, написанные для пользователя, не переводим и не прячем в <code>
+    if getattr(exc, "verbatim", False):
+        return html.escape(raw)
     lowered = raw.lower()
     for needle, hint in ERROR_HINTS:
         if needle in lowered:
