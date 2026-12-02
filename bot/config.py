@@ -74,6 +74,7 @@ class Settings:
     owner_id: int | None
     max_concurrent_downloads: int
     max_playlist_items: int
+    playlist_batch_size: int
     max_audio_duration: int
     job_timeout: int
     default_audio_format: str
@@ -133,6 +134,8 @@ class Settings:
             owner_id=_int("OWNER_ID", 0) or None,
             max_concurrent_downloads=max(1, _int("MAX_CONCURRENT_DOWNLOADS", 2)),
             max_playlist_items=max(1, _int("MAX_PLAYLIST_ITEMS", 25)),
+            # Сколько треков кладём в один архив: 1 — по одному, 4 — по 3-4 трека
+            playlist_batch_size=max(1, min(10, _int("PLAYLIST_BATCH_SIZE", 4))),
             max_audio_duration=max(60, _int("MAX_AUDIO_DURATION_MIN", 60) * 60),
             job_timeout=max(120, _int("JOB_TIMEOUT_MIN", 30) * 60),
             default_audio_format=audio_format,

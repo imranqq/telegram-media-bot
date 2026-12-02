@@ -49,7 +49,7 @@ def build_help(settings: Settings) -> str:
         "",
         "<b>Ограничения</b>",
         f"Размер файла: {settings.max_upload_mb} МБ",
-        f"Плейлист: до {settings.max_playlist_items} треков",
+        f"Плейлист: до {settings.max_playlist_items} треков, архивами по {settings.playlist_batch_size}",
         f"Длительность: до {settings.max_audio_duration // 60} мин",
         f"Одновременных загрузок: {settings.max_concurrent_downloads}",
     ]
