@@ -110,6 +110,12 @@ async def main() -> None:
         settings.ffmpeg_location or "из PATH",
         "локальный" if settings.uses_local_api else "облачный",
     )
+    log.info(
+        "YouTube: клиенты %s · замена на SoundCloud %s · cookies %s",
+        settings.yt_player_client or "по умолчанию",
+        "включена" if settings.youtube_fallback else "выключена",
+        "есть" if (settings.cookies_file or settings.cookies_b64) else "нет",
+    )
 
     # Самопинг имеет смысл только с публичным адресом: локально сервис не засыпает
     if settings.uses_webhook and settings.keepalive_interval > 0:

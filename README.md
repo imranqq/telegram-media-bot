@@ -88,13 +88,16 @@ DOWNLOAD_DIR=C:\Users\COMP_ING\media-bot-tmp
 | `MAX_UPLOAD_MB` | `50` | Лимит файла; `2000` для локального Bot API |
 | `DOWNLOAD_DIR` | `/tmp/telegram_media_bot` | Временный каталог, чистится после отправки |
 | `FFMPEG_LOCATION` | из `PATH` | Путь к `ffmpeg.exe` / `ffmpeg` |
-| `COOKIES_FILE` | — | `cookies.txt` для YouTube |
+| `COOKIES_FILE` | — | Путь к `cookies.txt` для YouTube |
+| `COOKIES_B64` | — | Те же cookies одной base64-строкой; удобно на Render |
+| `SPOTIFY_SOURCES` | `soundcloud,youtube` | Где искать трек Spotify, по порядку |
 | `MAX_CONCURRENT_DOWNLOADS` | `2` | Параллельных загрузок (на free-плане Render ставьте `1`) |
 | `MAX_PLAYLIST_ITEMS` | `25` | Сколько треков брать из сета (на Render — `10`) |
 | `MAX_AUDIO_DURATION_MIN` | `60` | Максимальная длительность трека в минутах |
 | `JOB_TIMEOUT_MIN` | `30` | Предохранитель: через сколько минут задача прерывается |
 | `DEFAULT_AUDIO_FORMAT` | `mp3` | `mp3` или `orig` |
 | `YT_PLAYER_CLIENT` | по умолчанию yt-dlp | Например `android,web_safari`, если YouTube просит подтвердить «я не робот» |
+| `YT_FALLBACK_SOUNDCLOUD` | `1` | При блокировке YouTube искать тот же трек на SoundCloud; `0` — выключить |
 | `WEBHOOK_URL` | `RENDER_EXTERNAL_URL` | База для webhook; пусто = long polling (локально) |
 | `KEEPALIVE_MIN` | `10` | Самопинг `/health` в минутах, чтобы Render не усыплял сервис; `0` — выключить |
 | `PORT` | `8080` | Порт healthcheck и webhook |
@@ -183,29 +186,35 @@ Render ($7/мес) либо внешний пинг из UptimeRobot/cron-job.or
 
 ## YouTube просит cookies
 
-Если в логах `Sign in to confirm you're not a bot` — YouTube не доверяет IP сервера.
-Решение: экспортировать cookies из браузера расширением *Get cookies.txt LOCALLY*, положить
-файл рядом с проектом и указать:
+Если в логах `Sign in to confirm you're not a bot` — YouTube не доверяет IP сервера
+(Render — датацентр, API-ключ YouTube тут не помогает: он не отдаёт аудио).
 
-```env
-COOKIES_FILE=C:\Users\COMP_ING\projects\telegram-media-bot\cookies.txt
-```
+**Шаг 1 — работает без настройки.** Бот замечает такую блокировку, берёт название ролика
+через oEmbed и ищет тот же трек на SoundCloud (`YT_FALLBACK_SOUNDCLOUD=1`, включено по
+умолчанию). Если трек нашёлся — придёт аудио с подписью «прислал тот же трек с SoundCloud».
 
-На Render файл нужно передать как Secret File (**Environment → Secret Files**), путь будет
-`/etc/secrets/cookies.txt`, и указать `COOKIES_FILE=/etc/secrets/cookies.txt`.
+**Шаг 2 — cookies, если замены нет или нужен именно оригинал.**
 
-Быстрее без файлов: вставить cookies строкой в base64 в переменную `COOKIES_B64`
-(**Environment → Add Environment Variable**). Бот сам декодирует её в
-`$DOWNLOAD_DIR/cookies.txt` при загрузке:
+1. Поставьте в Chrome расширение *Get cookies.txt LOCALLY*, откройте youtube.com
+   (можно залогиненным) и выгрузите `cookies.txt` в корень проекта.
+2. Превратите файл в одну строку:
 
-```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("cookies.txt"))
-```
+   ```powershell
+   .\venv\Scripts\python.exe tools\cookies_b64.py
+   ```
 
-Если бот отвечает `Sign in to confirm you're not a bot` на ссылку YouTube — это блокировка
-IP датацентра, API-ключ YouTube тут не помогает (он не отдаёт аудио). Порядок действий:
-`YT_PLAYER_CLIENT=android` или `tv`, затем **Clear build cache & deploy** (свежий yt-dlp),
-и только потом cookies. Cookies живут несколько недель, потом процедуру надо повторить.
+   Скрипт проверит формат, запишет строку в `cookies_b64.txt` и скопирует её в буфер обмена.
+3. Render → сервис → **Environment** → **Add Environment Variable**:
+   `COOKIES_B64` = вставленная строка (одна строка целиком, без переносов) → **Save Changes**.
+
+Бот сам декодирует строку в `$DOWNLOAD_DIR/cookies.txt` при загрузке. Cookies живут несколько
+недель, потом процедуру надо повторить.
+
+Альтернатива файлом: `COOKIES_FILE=cookies.txt` локально, а на Render — Secret File
+(**Environment → Secret Files**, путь будет `/etc/secrets/cookies.txt`).
+
+Если не помогает и это: `YT_PLAYER_CLIENT=android` / `tv` (или `default`), затем
+**Manual Deploy → Clear build cache & deploy** — там свежий yt-dlp.
 
 ## Архитектура
 
@@ -268,7 +277,7 @@ YouTube меняет защиту чаще, чем выходят релизы �
 | Симптом | Причина и лечение |
 | --- | --- |
 | `ffmpeg not found` | Не установлен ffmpeg или не задан `FFMPEG_LOCATION` |
-| `Sign in to confirm you're not a bot` | Нужен `COOKIES_FILE` |
+| `Sign in to confirm you're not a bot` | Блокировка датацентрового IP. Сначала срабатывает замена на SoundCloud; если и её нет — `COOKIES_B64` |
 | `Файл весит X, а лимит 50 МБ` | Так работает Bot API: переключите формат на «Оригинал» или поднимите локальный Bot API |
 | Spotify прислал не тот трек | Бот ищет на YouTube по названию и исполнителю. Пришлите ссылку SoundCloud/YouTube или уточните название |
 | Бот молчит после деплоя | Free-план Render усыпил сервис — пингуйте `/health` |

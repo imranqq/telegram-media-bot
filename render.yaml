@@ -34,6 +34,10 @@ services:
       # android и tv обходят проверку "я не робот" чаще
       - key: YT_PLAYER_CLIENT
         value: "android,tv"
+      # Если YouTube всё равно требует «подтвердите, что вы не робот»,
+      # бот ищет тот же трек на SoundCloud по названию ролика
+      - key: YT_FALLBACK_SOUNDCLOUD
+        value: "1"
       - key: MAX_CONCURRENT_DOWNLOADS
         value: "1"
       - key: LOG_LEVEL

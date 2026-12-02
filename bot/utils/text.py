@@ -7,9 +7,10 @@ import html
 ERROR_HINTS: tuple[tuple[str, str], ...] = (
     (
         "sign in to confirm you're not a bot",
-        "YouTube не пускает сервер без подтверждения «я не робот».\n"
-        "Что помогает: cookies.txt в COOKIES_FILE, смена YT_PLAYER_CLIENT "
-        "(например android или tv), обновление yt-dlp. Подробнее — в README.",
+        "YouTube не пускает сервер бота: просит подтвердить, что запрос не автоматический.\n"
+        "Замена на SoundCloud не нашлась. Что помогает: cookies из браузера одной "
+        "переменной COOKIES_B64 — строку для неё печатает tools/cookies_b64.py. "
+        "Подробнее — в README.",
     ),
     (
         "failed to extract any player response",

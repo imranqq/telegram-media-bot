@@ -35,6 +35,13 @@ def _path(name: str) -> Path | None:
     return Path(raw).expanduser() if raw else None
 
 
+def _flag(name: str, default: bool) -> bool:
+    raw = _get(name)
+    if raw is None:
+        return default
+    return raw.lower() not in {"0", "false", "no", "off"}
+
+
 def _webhook_secret(token: str) -> str:
     """Стабильный секрет для заголовка X-Telegram-Bot-Api-Secret-Token.
 
@@ -71,6 +78,7 @@ class Settings:
     default_audio_format: str
     yt_player_client: str | None
     spotify_sources: tuple[str, ...]
+    youtube_fallback: bool
     port: int
     log_level: str
     webhook_base: str | None
@@ -127,6 +135,9 @@ class Settings:
             default_audio_format=audio_format,
             yt_player_client=_get("YT_PLAYER_CLIENT"),
             spotify_sources=spotify_sources,
+            # YouTube с датацентровых IP просит подтвердить, что запрос не автоматический:
+            # тогда ищем тот же трек на SoundCloud по названию ролика
+            youtube_fallback=_flag("YT_FALLBACK_SOUNDCLOUD", True),
             port=_int("PORT", 8080),
             log_level=(_get("LOG_LEVEL") or "INFO").upper(),
             # Render сам подставляет RENDER_EXTERNAL_URL — webhook включается без настройки

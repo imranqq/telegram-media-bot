@@ -21,7 +21,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError as YtDlpError
 
 from bot.config import Settings
-from bot.services import spotify
+from bot.services import search, spotify, youtube
 from bot.services.formats import audio_format_selector, audio_postprocessor
 from bot.utils.links import Platform
 
@@ -39,9 +39,13 @@ AUDIO_EXTENSIONS = {
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".webp", ".png"}
 MAX_THUMBNAIL_BYTES = 190_000
 MEDIA_LIMIT_HINT = "Пришлите трек покороче или переключите формат звука на «Оригинал»."
+YOUTUBE_FALLBACK_NOTICE = (
+    "YouTube не отдал звук с сервера бота: просит подтвердить, что запрос не автоматический.\n"
+    "Прислал тот же трек с SoundCloud."
+)
 
-# Префиксы поиска yt-dlp для источников
-SEARCH_PREFIX = {"soundcloud": "scsearch1:", "youtube": "ytsearch1:"}
+# Базы поисковых запросов yt-dlp: к ним добавляется число результатов
+SEARCH_BASE = {"soundcloud": "scsearch", "youtube": "ytsearch"}
 
 
 class MediaDownloadError(Exception):
@@ -125,23 +129,24 @@ class MediaDownloader:
         try:
             async with aiohttp.ClientSession() as session:
                 targets, meta = await self._targets(session, request)
-                last_error: MediaDownloadError | None = None
-                tried: list[str] = []
+                result, last_error, tried = await self._first_target(
+                    session, request, workdir, targets, meta, tracker
+                )
+                if result is not None:
+                    return result
 
-                for index, target in enumerate(targets):
-                    try:
-                        return await self._attempt(session, request, workdir, target, meta, tracker)
-                    except MediaDownloadError as exc:
-                        last_error = exc
-                        tried.append(target.split(":", 1)[0])
-                        if index == len(targets) - 1:
-                            break
-                        log.warning(
-                            "Источник %s не сработал (%s), пробую следующий",
-                            target.split(":", 1)[0],
-                            exc,
-                        )
-                        self._clear_workdir(workdir)
+                # YouTube с датацентрового IP часто отвечает «подтвердите, что вы не робот».
+                # Тогда по названию ролика ищем тот же трек на SoundCloud.
+                if (
+                    request.platform is Platform.YOUTUBE
+                    and last_error is not None
+                    and youtube.is_blocked(str(last_error))
+                ):
+                    fallback = await self._soundcloud_fallback(
+                        session, request, workdir, tracker
+                    )
+                    if fallback is not None:
+                        return fallback
 
                 if len(targets) == 1 and last_error is not None:
                     raise last_error
@@ -153,6 +158,80 @@ class MediaDownloader:
         except BaseException:
             shutil.rmtree(workdir, ignore_errors=True)
             raise
+
+    async def _first_target(
+        self,
+        session: aiohttp.ClientSession,
+        request: DownloadRequest,
+        workdir: Path,
+        targets: list[str],
+        meta: spotify.TrackMeta | None,
+        tracker: Any | None,
+    ) -> tuple[DownloadResult | None, MediaDownloadError | None, list[str]]:
+        """Идёт по целям по порядку, пока одна не сработает."""
+        last_error: MediaDownloadError | None = None
+        tried: list[str] = []
+
+        for index, target in enumerate(targets):
+            source = target.split(":", 1)[0]
+            try:
+                result = await self._attempt(session, request, workdir, target, meta, tracker)
+            except MediaDownloadError as exc:
+                last_error = exc
+                tried.append(source)
+                if index == len(targets) - 1:
+                    break
+                log.warning("Источник %s не сработал (%s), пробую следующий", source, exc)
+                self._clear_workdir(workdir)
+                continue
+            return result, None, tried
+
+        return None, last_error, tried
+
+    async def _soundcloud_fallback(
+        self,
+        session: aiohttp.ClientSession,
+        request: DownloadRequest,
+        workdir: Path,
+        tracker: Any | None,
+    ) -> DownloadResult | None:
+        """Замена заблокированному YouTube: тот же трек из SoundCloud по названию ролика."""
+        if not self._settings.youtube_fallback:
+            return None
+
+        meta = await youtube.fetch_meta(session, request.url)
+        if meta is None:
+            log.info("youtube %s заблокирован, но название через oEmbed не получено", request.url)
+            return None
+
+        query = meta.search_query
+        if not query:
+            return None
+
+        log.info("youtube %s заблокирован → ищу «%s» на SoundCloud", request.url, query)
+        url = await self._resolve_search("soundcloud", query)
+        if url is None:
+            return None
+
+        self._clear_workdir(workdir)
+        try:
+            result = await self._attempt(session, request, workdir, url, None, tracker)
+        except MediaDownloadError as exc:
+            log.warning("Замена на SoundCloud не нашлась (%s)", exc)
+            return None
+
+        result.notice = YOUTUBE_FALLBACK_NOTICE
+        # Теги берём из ролика, а не из чужой перезаливки: на SoundCloud авторы
+        # часто подписывают трек по-своему
+        title = youtube.clean_title(meta.title)
+        if result.items:
+            item = result.items[0]
+            if title:
+                item.title = title[:180]
+                result.title = title[:180]
+            if meta.author:
+                item.performer = meta.author[:120]
+        return result
 
     async def _attempt(
         self,
@@ -245,7 +324,7 @@ class MediaDownloader:
         except spotify.SpotifyError as exc:
             raise MediaDownloadError(str(exc)) from exc
 
-        sources = [item for item in self._settings.spotify_sources if item in SEARCH_PREFIX]
+        sources = [item for item in self._settings.spotify_sources if item in SEARCH_BASE]
         if not sources:
             sources = ["youtube"]
 
@@ -255,7 +334,49 @@ class MediaDownloader:
             meta.search_query,
             ", ".join(sources),
         )
-        return [f"{SEARCH_PREFIX[source]}{meta.search_query}" for source in sources], meta
+
+        resolved: list[str] = []
+        for source in sources:
+            url = await self._resolve_search(source, meta.search_query, meta.duration)
+            if url is not None:
+                resolved.append(url)
+        if resolved:
+            return resolved, meta
+
+        # Поиск ничего не дал — оставляем прямой запрос, чтобы ошибку вернул сам источник
+        return [f"{SEARCH_BASE[source]}1:{meta.search_query}" for source in sources], meta
+
+    async def _resolve_search(
+        self,
+        source: str,
+        query: str,
+        expected_duration: int | None = None,
+    ) -> str | None:
+        """Берёт несколько результатов поиска и возвращает самый похожий трек."""
+        base = SEARCH_BASE.get(source)
+        if base is None:
+            return None
+
+        try:
+            info = await self.probe(f"{base}{search.SEARCH_LIMIT}:{query}", flat=True)
+        except MediaDownloadError as exc:
+            log.warning("Поиск %s не сработал (%s)", source, exc)
+            return None
+
+        choice = search.pick(
+            info.get("entries") or [], query, expected_duration=expected_duration
+        )
+        if choice is None:
+            log.warning("Поиск %s: ничего похожего на «%s»", source, query)
+            return None
+
+        log.info(
+            "Поиск %s: выбрал «%s» (%s с)",
+            source,
+            choice.get("title"),
+            int(choice.get("duration") or 0),
+        )
+        return str(choice["webpage_url"])
 
     @staticmethod
     def _clear_workdir(workdir: Path) -> None:
