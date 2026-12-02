@@ -201,11 +201,17 @@ Render ($7/мес) либо внешний пинг из UptimeRobot/cron-job.or
 качать YouTube напрямую. `/cookies` показывает, сколько записей принято и до какой даты
 они действуют, `/id` — ваш Telegram id для `OWNER_ID`.
 
+Расширение — *Get cookies.txt LOCALLY*:
+<https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc>.
 Экспорт должен быть **из залогиненного аккаунта Google**: бот проверяет наличие
 `LOGIN_INFO` и предупредит, если файл выгружен анонимно — с такими cookies YouTube
-всё равно просит подтверждение. Если YouTube отвечает `The page needs to be reloaded`,
-бот сначала перебирает клиенты (`по умолчанию → tv → web_safari → ios`), а потом уже
-подменяет источник на SoundCloud.
+всё равно просит подтверждение.
+
+Бот пробует варианты по порядку и запоминает удачный на 10 минут:
+`анонимно → с cookies → tv → web_safari → ios → tv+cookies`, и только потом подменяет
+источник на SoundCloud. Cookies нужны не всегда и иногда мешают: с авторизованным
+аккаунтом YouTube отдаёт форматы, закрытые PO-токеном, и yt-dlp падает на
+`Requested format is not available`, тогда как анонимный запрос с того же IP работает.
 
 Файл лежит в `DOWNLOAD_DIR`, поэтому при пересборке контейнера на Render он пропадает:
 пришлите cookies снова или задайте `COOKIES_B64` для постоянного хранения.
@@ -296,6 +302,7 @@ YouTube меняет защиту чаще, чем выходят релизы �
 | `ffmpeg not found` | Не установлен ffmpeg или не задан `FFMPEG_LOCATION` |
 | `Sign in to confirm you're not a bot` | Блокировка датацентрового IP. Сначала срабатывает замена на SoundCloud; чтобы качать с YouTube напрямую — прислать боту `cookies.txt` или задать `COOKIES_B64` |
 | `The page needs to be reloaded` | Cookies выгружены без входа в аккаунт (нет `LOGIN_INFO`) или устарел yt-dlp. Войдите в аккаунт, экспортируйте заново; `/cookies` покажет диагноз |
+| `Requested format is not available` | С авторизованными cookies YouTube закрывает часть форматов PO-токеном. Бот пробует анонимно и другими клиентами; если не вышло — трек приедет с SoundCloud |
 | `Файл весит X, а лимит 50 МБ` | Так работает Bot API: переключите формат на «Оригинал» или поднимите локальный Bot API |
 | Spotify прислал не тот трек | Бот ищет на YouTube по названию и исполнителю. Пришлите ссылку SoundCloud/YouTube или уточните название |
 | Бот молчит после деплоя | Free-план Render усыпил сервис — пингуйте `/health` |

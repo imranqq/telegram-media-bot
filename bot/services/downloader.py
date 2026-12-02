@@ -12,6 +12,7 @@ import base64
 import logging
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,16 @@ SEARCH_BASE = {"soundcloud": "scsearch", "youtube": "ytsearch"}
 
 # Запасные клиенты YouTube: у них разные проверки, один из них часто проходит
 YT_RETRY_CLIENTS: tuple[str, ...] = ("tv", "web_safari", "ios")
+
+# Сколько секунд помнить удачный вариант запроса к YouTube
+STRATEGY_TTL = 600
+
+YOUTUBE_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
+
+
+def _is_youtube_target(target: str) -> bool:
+    lowered = target.lower()
+    return any(host in lowered for host in YOUTUBE_HOSTS)
 
 
 class MediaDownloadError(Exception):
@@ -100,16 +111,30 @@ class DownloadResult:
 class MediaDownloader:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+        # Последний удачный вариант запроса к YouTube: не перебирать заново каждый раз
+        self._last_strategy: tuple[str | None, bool] | None = None
+        self._last_strategy_at = 0.0
 
     # ------------------------------------------------------------------ probe
 
     async def probe(
-        self, url: str, *, flat: bool = True, client: str | None = None
+        self,
+        url: str,
+        *,
+        flat: bool = True,
+        client: str | None = None,
+        with_cookies: bool = True,
     ) -> dict[str, Any]:
-        return await asyncio.to_thread(self._probe_sync, url, flat, client)
+        return await asyncio.to_thread(self._probe_sync, url, flat, client, with_cookies)
 
-    def _probe_sync(self, url: str, flat: bool, client: str | None = None) -> dict[str, Any]:
-        opts = self._base_opts(client)
+    def _probe_sync(
+        self,
+        url: str,
+        flat: bool,
+        client: str | None = None,
+        with_cookies: bool = True,
+    ) -> dict[str, Any]:
+        opts = self._base_opts(client, with_cookies)
         opts["skip_download"] = True
         if flat:
             opts["extract_flat"] = "in_playlist"
@@ -203,44 +228,70 @@ class MediaDownloader:
         meta: spotify.TrackMeta | None,
         tracker: Any | None,
     ) -> tuple[DownloadResult | None, MediaDownloadError | None]:
-        """Перебирает клиенты YouTube: проверку «я не робот» проходит не каждый."""
+        """Перебирает варианты запроса к YouTube: у них разные проверки и форматы."""
         last_error: MediaDownloadError | None = None
 
-        for client in self._clients_for(target):
+        for client, with_cookies in self._strategies_for(target):
             try:
                 result = await self._attempt(
-                    session, request, workdir, target, meta, tracker, client
+                    session, request, workdir, target, meta, tracker, client, with_cookies
                 )
             except MediaDownloadError as exc:
                 last_error = exc
-                # Другой клиент помогает только при блокировке: если видео удалено,
-                # перебирать клиентов бессмысленно
+                # Перебор помогает только при блокировке: если видео удалено,
+                # другие клиенты и cookies ничего не изменят
                 if not youtube.is_blocked(str(exc)):
                     break
                 log.warning(
-                    "Клиент YouTube %s не подошёл (%s), пробую следующий",
-                    client or "по умолчанию",
+                    "Не подошёл вариант «%s · cookies %s» (%s), пробую следующий",
+                    client or "клиент по умолчанию",
+                    "да" if with_cookies else "нет",
                     exc,
                 )
                 self._clear_workdir(workdir)
                 continue
+
+            if _is_youtube_target(target):
+                self._last_strategy = (client, with_cookies)
+                self._last_strategy_at = time.monotonic()
             return result, None
 
         return None, last_error
 
-    def _clients_for(self, target: str) -> list[str | None]:
-        """Клиенты для цели: запасные нужны только для ссылок на YouTube."""
-        if "youtube.com" not in target and "youtu.be" not in target:
-            return [None]
+    def _strategies_for(self, target: str) -> list[tuple[str | None, bool]]:
+        """Пары «клиент + cookies» для цели. Для SoundCloud вариант один.
 
+        Cookies помогают не всегда: с авторизованным аккаунтом YouTube отдаёт
+        форматы, которым нужен PO-токен, и yt-dlp падает на «requested format
+        is not available». Поэтому анонимный запрос идёт первым, а с cookies —
+        как запасной вариант.
+        """
+        if not _is_youtube_target(target):
+            return [(None, True)]
+
+        has_cookies = self._cookies_path() is not None
         configured = {
             part.strip()
             for part in (self._settings.yt_player_client or "").split(",")
             if part.strip()
         }
-        chain: list[str | None] = [None]
-        chain.extend(client for client in YT_RETRY_CLIENTS if client not in configured)
-        return chain
+
+        strategies: list[tuple[str | None, bool]] = [(None, False)]
+        if has_cookies:
+            strategies.append((None, True))
+        for client in YT_RETRY_CLIENTS:
+            if client in configured:
+                continue
+            strategies.append((client, False))
+        if has_cookies:
+            strategies.append((YT_RETRY_CLIENTS[0], True))
+
+        # Недавно сработавший вариант ставим первым: экономит попытки и время
+        fresh = time.monotonic() - self._last_strategy_at < STRATEGY_TTL
+        if fresh and self._last_strategy in strategies:
+            strategies.remove(self._last_strategy)
+            strategies.insert(0, self._last_strategy)
+        return strategies
 
     async def _soundcloud_fallback(
         self,
@@ -296,12 +347,13 @@ class MediaDownloader:
         meta: spotify.TrackMeta | None,
         tracker: Any | None,
         client: str | None = None,
+        with_cookies: bool = True,
     ) -> DownloadResult:
         """Одна попытка: анализ цели, загрузка, метаданные Spotify."""
-        info = await self.probe(target, flat=True, client=client)
+        info = await self.probe(target, flat=True, client=client, with_cookies=with_cookies)
         if info.get("_type") != "playlist" and not info.get("formats"):
             # flat-режим не отдал форматы — нужен полный анализ
-            info = await self.probe(target, flat=False, client=client)
+            info = await self.probe(target, flat=False, client=client, with_cookies=with_cookies)
 
         is_playlist = info.get("_type") == "playlist"
         entries = info.get("entries") or []
@@ -334,6 +386,7 @@ class MediaDownloader:
             target,
             tracker,
             client,
+            with_cookies,
         )
         if not items:
             raise MediaDownloadError("Файлы не получены: ссылка недоступна или удалена")
@@ -413,15 +466,25 @@ class MediaDownloader:
         if base is None:
             return None
 
-        try:
-            info = await self.probe(f"{base}{search.SEARCH_LIMIT}:{query}", flat=True)
-        except MediaDownloadError as exc:
-            log.warning("Поиск %s не сработал (%s)", source, exc)
-            return None
+        # Поиск на YouTube с cookies часто упирается в PO-токен — пробуем анонимно
+        variants = (False, True) if source == "youtube" else (True,)
+        choice: dict[str, Any] | None = None
+        for with_cookies in variants:
+            try:
+                info = await self.probe(
+                    f"{base}{search.SEARCH_LIMIT}:{query}",
+                    flat=True,
+                    with_cookies=with_cookies,
+                )
+            except MediaDownloadError as exc:
+                log.warning("Поиск %s не сработал (%s)", source, exc)
+                continue
+            choice = search.pick(
+                info.get("entries") or [], query, expected_duration=expected_duration
+            )
+            if choice is not None:
+                break
 
-        choice = search.pick(
-            info.get("entries") or [], query, expected_duration=expected_duration
-        )
         if choice is None:
             log.warning("Поиск %s: ничего похожего на «%s»", source, query)
             return None
@@ -499,7 +562,7 @@ class MediaDownloader:
             return False
         return True
 
-    def _base_opts(self, client: str | None = None) -> dict[str, Any]:
+    def _base_opts(self, client: str | None = None, with_cookies: bool = True) -> dict[str, Any]:
         opts: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
@@ -510,9 +573,10 @@ class MediaDownloader:
             "noplaylist": False,
             "consoletitle": False,
         }
-        cookie_file = self._cookies_path()
-        if cookie_file is not None:
-            opts["cookiefile"] = str(cookie_file)
+        if with_cookies:
+            cookie_file = self._cookies_path()
+            if cookie_file is not None:
+                opts["cookiefile"] = str(cookie_file)
         if self._settings.ffmpeg_location:
             opts["ffmpeg_location"] = self._settings.ffmpeg_location
         preferred = client or self._settings.yt_player_client
@@ -529,8 +593,9 @@ class MediaDownloader:
         is_playlist: bool,
         playlist_download: bool,
         client: str | None = None,
+        with_cookies: bool = True,
     ) -> dict[str, Any]:
-        opts = self._base_opts(client)
+        opts = self._base_opts(client, with_cookies)
         template = (
             "%(playlist_index)02d - %(title).100B [%(id)s].%(ext)s"
             if is_playlist
@@ -568,8 +633,11 @@ class MediaDownloader:
         target: str,
         tracker: Any | None = None,
         client: str | None = None,
+        with_cookies: bool = True,
     ) -> list[MediaItem]:
-        opts = self._download_opts(request, workdir, is_playlist, playlist_download, client)
+        opts = self._download_opts(
+            request, workdir, is_playlist, playlist_download, client, with_cookies
+        )
         if tracker is not None:
             opts["progress_hooks"] = [tracker.hook]
             opts["postprocessor_hooks"] = [tracker.postprocessor_hook]

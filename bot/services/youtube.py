@@ -41,6 +41,9 @@ BLOCK_HINTS: tuple[str, ...] = (
     "consent",
     "unusual traffic",
     "requires authentication",
+    # С авторизованным аккаунтом часть форматов закрыта PO-токеном
+    "requested format is not available",
+    "no video formats found",
 )
 
 # Ошибки, при которых замена источника бессмысленна: проблема в самом видео
@@ -51,8 +54,6 @@ TERMINAL_HINTS: tuple[str, ...] = (
     "video unavailable",
     "not available in your country",
     "unsupported url",
-    "requested format is not available",
-    "no video formats found",
     "ffmpeg",
     "лимит бота",
     "плейлист пуст",
