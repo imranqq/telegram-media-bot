@@ -90,6 +90,7 @@ DOWNLOAD_DIR=C:\Users\COMP_ING\media-bot-tmp
 | `FFMPEG_LOCATION` | из `PATH` | Путь к `ffmpeg.exe` / `ffmpeg` |
 | `COOKIES_FILE` | — | Путь к `cookies.txt` для YouTube |
 | `COOKIES_B64` | — | Те же cookies одной base64-строкой; удобно на Render |
+| `OWNER_ID` | — | Кто может присылать cookies файлом; пусто — любой пользователь бота |
 | `SPOTIFY_SOURCES` | `soundcloud,youtube` | Где искать трек Spotify, по порядку |
 | `MAX_CONCURRENT_DOWNLOADS` | `2` | Параллельных загрузок (на free-плане Render ставьте `1`) |
 | `MAX_PLAYLIST_ITEMS` | `25` | Сколько треков брать из сета (на Render — `10`) |
@@ -195,6 +196,16 @@ Render ($7/мес) либо внешний пинг из UptimeRobot/cron-job.or
 
 **Шаг 2 — cookies, если замены нет или нужен именно оригинал.**
 
+Самый быстрый способ — без дашборда Render: выгрузите `cookies.txt` из браузера
+и **пришлите файл боту документом**. Он проверит формат, сохранит файл и сразу начнёт
+качать YouTube напрямую. `/cookies` показывает, сколько записей принято и до какой даты
+они действуют, `/id` — ваш Telegram id для `OWNER_ID`.
+
+Файл лежит в `DOWNLOAD_DIR`, поэтому при пересборке контейнера на Render он пропадает:
+пришлите cookies снова или задайте `COOKIES_B64` для постоянного хранения.
+
+Постоянный вариант:
+
 1. Поставьте в Chrome расширение *Get cookies.txt LOCALLY*, откройте youtube.com
    (можно залогиненным) и выгрузите `cookies.txt` в корень проекта.
 2. Превратите файл в одну строку:
@@ -277,7 +288,7 @@ YouTube меняет защиту чаще, чем выходят релизы �
 | Симптом | Причина и лечение |
 | --- | --- |
 | `ffmpeg not found` | Не установлен ffmpeg или не задан `FFMPEG_LOCATION` |
-| `Sign in to confirm you're not a bot` | Блокировка датацентрового IP. Сначала срабатывает замена на SoundCloud; если и её нет — `COOKIES_B64` |
+| `Sign in to confirm you're not a bot` | Блокировка датацентрового IP. Сначала срабатывает замена на SoundCloud; чтобы качать с YouTube напрямую — прислать боту `cookies.txt` или задать `COOKIES_B64` |
 | `Файл весит X, а лимит 50 МБ` | Так работает Bot API: переключите формат на «Оригинал» или поднимите локальный Bot API |
 | Spotify прислал не тот трек | Бот ищет на YouTube по названию и исполнителю. Пришлите ссылку SoundCloud/YouTube или уточните название |
 | Бот молчит после деплоя | Free-план Render усыпил сервис — пингуйте `/health` |

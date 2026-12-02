@@ -21,7 +21,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError as YtDlpError
 
 from bot.config import Settings
-from bot.services import search, spotify, youtube
+from bot.services import cookies, search, spotify, youtube
 from bot.services.formats import audio_format_selector, audio_postprocessor
 from bot.utils.links import Platform
 
@@ -414,32 +414,34 @@ class MediaDownloader:
     # -------------------------------------------------------------- download
 
     def _cookies_path(self) -> Path | None:
-        """Файл cookies: сначала COOKIES_FILE, потом COOKIES_B64 из переменной.
+        """Файл cookies по приоритету: COOKIES_FILE, COOKIES_B64, файл из чата.
 
-        Второй вариант удобнее на Render: cookies вставляются строкой в Environment,
-        без загрузки Secret File и ручного пути монтирования.
+        COOKIES_B64 удобнее на Render, а файл из чата — самый быстрый способ:
+        его присылают боту документом, без дашборда и перезапуска.
         """
         file = self._settings.cookies_file
         if file is not None and file.exists():
             return file
 
+        uploaded = cookies.path(self._settings.download_dir)
         payload = self._settings.cookies_b64
-        if not payload:
-            return None
+        if payload and self._write_cookies_b64(payload, uploaded):
+            return uploaded
+        return uploaded if uploaded.exists() else None
+
+    def _write_cookies_b64(self, payload: str, target: Path) -> bool:
         try:
             data = base64.b64decode(payload, validate=False)
         except Exception:  # noqa: BLE001
             log.warning("COOKIES_B64 не декодируется в base64 — игнорирую")
-            return None
-
-        target = self._settings.download_dir / "cookies.txt"
+            return False
         try:
-            self._settings.download_dir.mkdir(parents=True, exist_ok=True)
+            target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         except OSError as exc:
             log.warning("Не удалось записать cookies: %s", exc)
-            return None
-        return target
+            return False
+        return True
 
     def _base_opts(self) -> dict[str, Any]:
         opts: dict[str, Any] = {
@@ -452,9 +454,9 @@ class MediaDownloader:
             "noplaylist": False,
             "consoletitle": False,
         }
-        cookies = self._cookies_path()
-        if cookies is not None:
-            opts["cookiefile"] = str(cookies)
+        cookie_file = self._cookies_path()
+        if cookie_file is not None:
+            opts["cookiefile"] = str(cookie_file)
         if self._settings.ffmpeg_location:
             opts["ffmpeg_location"] = self._settings.ffmpeg_location
         client = self._settings.yt_player_client

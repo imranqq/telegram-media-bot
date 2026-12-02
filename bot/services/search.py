@@ -41,6 +41,11 @@ HEAVY_MARKERS: tuple[str, ...] = (
     "karaoke",
     "chipmunk",
     "cover by",
+    # Перекрашенные по частоте перезаливки: 432Hz и компании звучат иначе
+    "432hz",
+    "432 hz",
+    "528hz",
+    "963hz",
 )
 LIGHT_MARKERS: tuple[str, ...] = (
     "remix",
@@ -51,6 +56,10 @@ LIGHT_MARKERS: tuple[str, ...] = (
     "tiktok",
     "tribute",
     "live",
+    "screwed",
+    "chopped",
+    "juiced",
+    "vaporwave",
 )
 HEAVY_PENALTY = 0.55
 LIGHT_PENALTY = 0.3

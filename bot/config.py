@@ -71,6 +71,7 @@ class Settings:
     ffmpeg_location: str | None
     cookies_file: Path | None
     cookies_b64: str | None
+    owner_id: int | None
     max_concurrent_downloads: int
     max_playlist_items: int
     max_audio_duration: int
@@ -128,6 +129,8 @@ class Settings:
             ffmpeg_location=_get("FFMPEG_LOCATION"),
             cookies_file=_path("COOKIES_FILE"),
             cookies_b64=_get("COOKIES_B64"),
+            # 0 или пусто — cookies в чат может прислать любой пользователь бота
+            owner_id=_int("OWNER_ID", 0) or None,
             max_concurrent_downloads=max(1, _int("MAX_CONCURRENT_DOWNLOADS", 2)),
             max_playlist_items=max(1, _int("MAX_PLAYLIST_ITEMS", 25)),
             max_audio_duration=max(60, _int("MAX_AUDIO_DURATION_MIN", 60) * 60),

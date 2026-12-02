@@ -33,12 +33,19 @@ def build_help(settings: Settings) -> str:
         "<b>Команды</b>",
         "/format mp3 — перекодировать звук в MP3 320 kbps",
         "/format orig — отдать исходный файл без перекодирования",
+        "/cookies — cookies для YouTube: статус и как прислать",
+        "/id — ваш Telegram id",
         "/help — эта справка",
         "",
         "<b>Spotify</b>",
         "Сам Spotify не отдаёт аудиофайлы, поэтому бот берёт название и исполнителя",
-        "и ищет трек на YouTube. Понимаю только ссылки вида /track/… —",
+        "и ищет трек на SoundCloud, затем на YouTube. Понимаю только ссылки вида /track/… —",
         "альбомы и плейлисты пока не разворачиваю.",
+        "",
+        "<b>YouTube и блокировка сервера</b>",
+        "Если YouTube просит подтвердить, что запрос не автоматический, бот ищет тот же",
+        "трек на SoundCloud. Чтобы качать с YouTube напрямую, пришлите файл cookies.txt —",
+        "подробности в /cookies.",
         "",
         "<b>Ограничения</b>",
         f"Размер файла: {settings.max_upload_mb} МБ",
@@ -61,6 +68,17 @@ async def cmd_start(message: Message, prefs: Preferences) -> None:
 @router.message(Command("help"))
 async def cmd_help(message: Message, settings: Settings) -> None:
     await message.answer(build_help(settings), link_preview_options=NO_PREVIEW)
+
+
+@router.message(Command("id"))
+async def cmd_id(message: Message) -> None:
+    user = message.from_user
+    if user is None:
+        return
+    await message.answer(
+        f"Ваш Telegram id: <code>{user.id}</code>\n\n"
+        "Он нужен для OWNER_ID — тогда cookies сможет присылать только владелец."
+    )
 
 
 @router.message(Command("format"))
