@@ -7,8 +7,14 @@ import html
 ERROR_HINTS: tuple[tuple[str, str], ...] = (
     (
         "sign in to confirm you're not a bot",
-        "YouTube требует подтверждения, что запрос не от бота.\n"
-        "Нужно добавить cookies.txt (инструкция в README, переменная COOKIES_FILE).",
+        "YouTube не пускает сервер без подтверждения «я не робот».\n"
+        "Что помогает: cookies.txt в COOKIES_FILE, смена YT_PLAYER_CLIENT "
+        "(например android или tv), обновление yt-dlp. Подробнее — в README.",
+    ),
+    (
+        "failed to extract any player response",
+        "YouTube не отдал данные о видео — обычно это блокировка датацентра. "
+        "Помогают cookies.txt или смена YT_PLAYER_CLIENT.",
     ),
     (
         "confirm your age",

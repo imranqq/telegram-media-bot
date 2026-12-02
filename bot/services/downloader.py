@@ -39,6 +39,9 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".webp", ".png"}
 MAX_THUMBNAIL_BYTES = 190_000
 MEDIA_LIMIT_HINT = "Пришлите трек покороче или переключите формат звука на «Оригинал»."
 
+# Префиксы поиска yt-dlp для источников
+SEARCH_PREFIX = {"soundcloud": "scsearch1:", "youtube": "ytsearch1:"}
+
 
 class MediaDownloadError(Exception):
     """Ошибка, текст которой можно показать пользователю."""
@@ -120,76 +123,105 @@ class MediaDownloader:
         workdir = Path(tempfile.mkdtemp(prefix="job_", dir=self._settings.download_dir))
         try:
             async with aiohttp.ClientSession() as session:
-                target, meta = await self._resolve_target(session, request)
+                targets, meta = await self._targets(session, request)
+                last_error: MediaDownloadError | None = None
 
-                info = await self.probe(target, flat=True)
-                if info.get("_type") != "playlist" and not info.get("formats"):
-                    # flat-режим не отдал форматы — нужен полный анализ
-                    info = await self.probe(target, flat=False)
-
-                is_playlist = info.get("_type") == "playlist"
-                entries = info.get("entries") or []
-                if is_playlist and not entries:
-                    raise MediaDownloadError("Плейлист пуст или скрыт автором")
-                if not is_playlist:
-                    self._check_duration(info)
-
-                notice: str | None = None
-                take = min(len(entries), self._settings.max_playlist_items) if is_playlist else 1
-                if is_playlist:
-                    log.info(
-                        "playlist %s: %s элементов, берём %s", request.url, len(entries), take
-                    )
-                    if tracker is not None and hasattr(tracker, "set_playlist_total"):
-                        tracker.set_playlist_total(take)
-                    if len(entries) > self._settings.max_playlist_items:
-                        notice = (
-                            f"В коллекции {len(entries)} треков, качаю первые "
-                            f"{self._settings.max_playlist_items}."
+                for index, target in enumerate(targets):
+                    try:
+                        return await self._attempt(session, request, workdir, target, meta, tracker)
+                    except MediaDownloadError as exc:
+                        last_error = exc
+                        if index == len(targets) - 1:
+                            raise
+                        log.warning(
+                            "Источник %s не сработал (%s), пробую следующий",
+                            target.split(":", 1)[0],
+                            exc,
                         )
+                        self._clear_workdir(workdir)
 
-                # Поиск yt-dlp отдаёт результат как одноэлементный плейлист, поэтому
-                # noplaylist для Spotify трогать нельзя, но нумерация треков не нужна
-                playlist_download = is_playlist or request.platform is Platform.SPOTIFY
-                items = await asyncio.to_thread(
-                    self._download_sync,
-                    request,
-                    workdir,
-                    is_playlist,
-                    playlist_download,
-                    target,
-                    tracker,
-                )
-                if not items:
-                    raise MediaDownloadError("Файлы не получены: ссылка недоступна или удалена")
-
-                if meta is not None:
-                    await self._apply_spotify_meta(session, items[0], meta, workdir)
-
-                if len(items) == 1 and items[0].size > self._settings.max_upload_bytes:
-                    raise OversizeError(items[0].size, self._settings.max_upload_bytes)
-
-                title = meta.title if meta is not None else (info.get("title") or "download")
-                return DownloadResult(
-                    items=items,
-                    workdir=workdir,
-                    title=title,
-                    notice=notice,
-                )
+                raise last_error or MediaDownloadError("Не удалось получить файл")
         except BaseException:
             shutil.rmtree(workdir, ignore_errors=True)
             raise
 
-    # ------------------------------------------------------------ spotify glue
-
-    async def _resolve_target(
+    async def _attempt(
         self,
         session: aiohttp.ClientSession,
         request: DownloadRequest,
-    ) -> tuple[str, spotify.TrackMeta | None]:
-        """Возвращает то, что реально пойдёт в yt-dlp, и метаданные Spotify, если они есть."""
+        workdir: Path,
+        target: str,
+        meta: spotify.TrackMeta | None,
+        tracker: Any | None,
+    ) -> DownloadResult:
+        """Одна попытка: анализ цели, загрузка, метаданные Spotify."""
+        info = await self.probe(target, flat=True)
+        if info.get("_type") != "playlist" and not info.get("formats"):
+            # flat-режим не отдал форматы — нужен полный анализ
+            info = await self.probe(target, flat=False)
+
+        is_playlist = info.get("_type") == "playlist"
+        entries = info.get("entries") or []
+        if is_playlist and not entries:
+            raise MediaDownloadError("Плейлист пуст или скрыт автором")
+        if not is_playlist:
+            self._check_duration(info)
+
+        notice: str | None = None
+        take = min(len(entries), self._settings.max_playlist_items) if is_playlist else 1
+        if is_playlist:
+            log.info("playlist %s: %s элементов, берём %s", request.url, len(entries), take)
+            if tracker is not None and hasattr(tracker, "set_playlist_total"):
+                tracker.set_playlist_total(take)
+            if len(entries) > self._settings.max_playlist_items:
+                notice = (
+                    f"В коллекции {len(entries)} треков, качаю первые "
+                    f"{self._settings.max_playlist_items}."
+                )
+
+        # Поиск yt-dlp отдаёт результат как одноэлементный плейлист, поэтому
+        # noplaylist для Spotify трогать нельзя, но нумерация треков не нужна
+        playlist_download = is_playlist or request.platform is Platform.SPOTIFY
+        items = await asyncio.to_thread(
+            self._download_sync,
+            request,
+            workdir,
+            is_playlist,
+            playlist_download,
+            target,
+            tracker,
+        )
+        if not items:
+            raise MediaDownloadError("Файлы не получены: ссылка недоступна или удалена")
+
+        if meta is not None:
+            await self._apply_spotify_meta(session, items[0], meta, workdir)
+
+        if len(items) == 1 and items[0].size > self._settings.max_upload_bytes:
+            raise OversizeError(items[0].size, self._settings.max_upload_bytes)
+
+        title = meta.title if meta is not None else (info.get("title") or "download")
+        return DownloadResult(
+            items=items,
+            workdir=workdir,
+            title=title,
+            notice=notice,
+        )
+
+    # ------------------------------------------------------------ spotify glue
+
+    async def _targets(
+        self,
+        session: aiohttp.ClientSession,
+        request: DownloadRequest,
+    ) -> tuple[list[str], spotify.TrackMeta | None]:
+        """Цели для yt-dlp по порядку и метаданные Spotify, если они есть.
+
+        SoundCloud блокирует серверы заметно реже YouTube, поэтому трек из Spotify
+        сначала ищем там, а на YouTube откатываемся только если не нашли.
+        """
         if request.platform is not Platform.SPOTIFY:
-            return request.url, None
+            return [request.url], None
 
         if not request.spotify_id:
             raise MediaDownloadError(
@@ -204,9 +236,24 @@ class MediaDownloader:
         except spotify.SpotifyError as exc:
             raise MediaDownloadError(str(exc)) from exc
 
-        query = f"ytsearch1:{meta.search_query}"
-        log.info("spotify %s → «%s»", request.spotify_id, meta.search_query)
-        return query, meta
+        sources = [item for item in self._settings.spotify_sources if item in SEARCH_PREFIX]
+        if not sources:
+            sources = ["youtube"]
+
+        log.info(
+            "spotify %s → «%s» через %s",
+            request.spotify_id,
+            meta.search_query,
+            ", ".join(sources),
+        )
+        return [f"{SEARCH_PREFIX[source]}{meta.search_query}" for source in sources], meta
+
+    @staticmethod
+    def _clear_workdir(workdir: Path) -> None:
+        """Перед следующей попыткой убираем недокачанное от предыдущей."""
+        for path in workdir.iterdir():
+            if path.is_file():
+                path.unlink(missing_ok=True)
 
     async def _apply_spotify_meta(
         self,

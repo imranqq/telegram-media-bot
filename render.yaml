@@ -27,6 +27,9 @@ services:
       # Самопинг /health раз в 10 минут: free-план засыпает после 15 минут тишины
       - key: KEEPALIVE_MIN
         value: "10"
+      # Трек Spotify ищем сначала на SoundCloud: YouTube блокирует датацентры
+      - key: SPOTIFY_SOURCES
+        value: "soundcloud,youtube"
       - key: MAX_CONCURRENT_DOWNLOADS
         value: "1"
       - key: LOG_LEVEL

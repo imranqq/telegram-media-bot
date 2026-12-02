@@ -69,6 +69,7 @@ class Settings:
     job_timeout: int
     default_audio_format: str
     yt_player_client: str | None
+    spotify_sources: tuple[str, ...]
     port: int
     log_level: str
     webhook_base: str | None
@@ -104,6 +105,12 @@ class Settings:
         if audio_format not in {"mp3", "orig"}:
             audio_format = "mp3"
 
+        # Где искать трек Spotify. SoundCloud блокирует реже, поэтому он первый.
+        raw_sources = (_get("SPOTIFY_SOURCES") or "soundcloud,youtube").lower()
+        spotify_sources = tuple(
+            item.strip() for item in raw_sources.split(",") if item.strip() in {"soundcloud", "youtube"}
+        ) or ("youtube",)
+
         return cls(
             bot_token=token,
             api_base=(_get("TELEGRAM_API_BASE") or CLOUD_API_BASE).rstrip("/"),
@@ -117,6 +124,7 @@ class Settings:
             job_timeout=max(120, _int("JOB_TIMEOUT_MIN", 30) * 60),
             default_audio_format=audio_format,
             yt_player_client=_get("YT_PLAYER_CLIENT"),
+            spotify_sources=spotify_sources,
             port=_int("PORT", 8080),
             log_level=(_get("LOG_LEVEL") or "INFO").upper(),
             # Render сам подставляет RENDER_EXTERNAL_URL — webhook включается без настройки
