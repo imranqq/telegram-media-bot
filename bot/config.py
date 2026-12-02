@@ -75,6 +75,7 @@ class Settings:
     max_concurrent_downloads: int
     max_playlist_items: int
     playlist_batch_size: int
+    playlist_delivery: str
     max_audio_duration: int
     job_timeout: int
     default_audio_format: str
@@ -116,6 +117,11 @@ class Settings:
         if audio_format not in {"mp3", "orig"}:
             audio_format = "mp3"
 
+        # Как отдавать коллекции: альбомом играющихся треков или ZIP-архивом
+        delivery = (_get("PLAYLIST_DELIVERY") or "album").lower()
+        if delivery not in {"album", "zip"}:
+            delivery = "album"
+
         # Где искать трек Spotify. SoundCloud блокирует реже, поэтому он первый.
         raw_sources = (_get("SPOTIFY_SOURCES") or "soundcloud,youtube").lower()
         spotify_sources = tuple(
@@ -134,8 +140,9 @@ class Settings:
             owner_id=_int("OWNER_ID", 0) or None,
             max_concurrent_downloads=max(1, _int("MAX_CONCURRENT_DOWNLOADS", 2)),
             max_playlist_items=max(1, _int("MAX_PLAYLIST_ITEMS", 25)),
-            # Сколько треков кладём в один архив: 1 — по одному, 4 — по 3-4 трека
+            # Сколько треков идёт в одном сообщении: 1 — по одному, 4 — по 3-4 трека
             playlist_batch_size=max(1, min(10, _int("PLAYLIST_BATCH_SIZE", 4))),
+            playlist_delivery=delivery,
             max_audio_duration=max(60, _int("MAX_AUDIO_DURATION_MIN", 60) * 60),
             job_timeout=max(120, _int("JOB_TIMEOUT_MIN", 30) * 60),
             default_audio_format=audio_format,

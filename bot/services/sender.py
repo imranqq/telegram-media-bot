@@ -1,8 +1,8 @@
 """Отправка скачанного аудио в Telegram.
 
 Один трек уходит как аудио. Коллекция режется на пачки по несколько треков
-(по умолчанию 3–4) с учётом лимита Bot API: каждая пачка — отдельный архив
-в своём сообщении, поэтому плейлист не упирается в 50 МБ целиком.
+(по умолчанию 3–4) с учётом лимита Bot API. Пачка уходит альбомом — треки играются
+прямо в чате; если Telegram альбом не принял, эта же пачка уходит ZIP-архивом.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from typing import Sequence
 from aiogram import Bot
 from aiogram.enums import ChatAction
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import FSInputFile
+from aiogram.types import FSInputFile, InputMediaAudio
 
 from bot.config import Settings
 from bot.services.downloader import MEDIA_LIMIT_HINT, MediaDownloadError, MediaItem, OversizeError
@@ -43,7 +43,7 @@ async def deliver(
     settings: Settings,
     archive_name: str | None = None,
 ) -> None:
-    """Один трек — как аудио, коллекция — пачками архивов в пределах лимита."""
+    """Один трек — как аудио, коллекция — пачками в пределах лимита."""
     if not items:
         raise MediaDownloadError("Нечего отправлять")
 
@@ -76,8 +76,24 @@ async def deliver(
                 bot, chat_id, batch[0], settings, caption=_audio_caption(first, total, batch[0])
             )
         else:
-            caption = _batch_caption(number, len(batches), first, last, total, batch)
-            await _send_archive(bot, chat_id, batch, f"{base} {first}-{last}", caption, settings)
+            sent_album = False
+            if settings.playlist_delivery == "album":
+                sent_album = await _send_album(
+                    bot,
+                    chat_id,
+                    batch,
+                    _batch_caption(number, len(batches), first, last, total, batch, "часть"),
+                    settings,
+                )
+            if not sent_album:
+                await _send_archive(
+                    bot,
+                    chat_id,
+                    batch,
+                    f"{base} {first}-{last}",
+                    _batch_caption(number, len(batches), first, last, total, batch, "архив"),
+                    settings,
+                )
 
         sent = last
         if number < len(batches):
@@ -120,6 +136,42 @@ def _split_by_limit(
     for item in items:
         (fits if item.size <= max_bytes else oversized).append(item)
     return fits, oversized
+
+
+async def _send_album(
+    bot: Bot,
+    chat_id: int,
+    batch: Sequence[MediaItem],
+    caption: str,
+    settings: Settings,
+) -> bool:
+    """Альбом: несколько треков одним сообщением, каждый играется отдельно.
+
+    False — Telegram не принял альбом, вызывающий код отправит архив.
+    """
+    media: list[InputMediaAudio] = []
+    for index, item in enumerate(batch):
+        if item.size > settings.max_upload_bytes:
+            return False
+        media.append(
+            InputMediaAudio(
+                media=FSInputFile(item.path, filename=_display_filename(item)),
+                # Подпись в альбоме показывается только у первого трека
+                caption=caption if index == 0 else None,
+                title=item.title[:64],
+                performer=(item.performer or "")[:64] or None,
+                duration=item.duration,
+                thumbnail=FSInputFile(item.thumbnail) if item.thumbnail else None,
+            )
+        )
+
+    await bot.send_chat_action(chat_id, ChatAction.UPLOAD_VOICE)
+    try:
+        await bot.send_media_group(chat_id, media=media)
+    except TelegramBadRequest as exc:
+        log.warning("Альбом из %s треков не прошёл (%s) — отправляю архивом", len(batch), exc)
+        return False
+    return True
 
 
 async def _send_archive(
@@ -186,12 +238,13 @@ def _batch_caption(
     last: int,
     total: int,
     batch: Sequence[MediaItem],
+    label: str = "часть",
 ) -> str:
     span = f"трек {first}" if first == last else f"треки {first}–{last}"
     size = sum(item.size for item in batch)
     parts = [f"{span} из {total}", human_bytes(size)]
     if batches > 1:
-        parts.append(f"архив {number} из {batches}")
+        parts.append(f"{label} {number} из {batches}")
     return " · ".join(parts)
 
 
