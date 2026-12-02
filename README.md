@@ -192,7 +192,20 @@ COOKIES_FILE=C:\Users\COMP_ING\projects\telegram-media-bot\cookies.txt
 ```
 
 На Render файл нужно передать как Secret File (**Environment → Secret Files**), путь будет
-`/etc/secrets/cookies.txt`. Cookies живут несколько недель, потом процедуру надо повторить.
+`/etc/secrets/cookies.txt`, и указать `COOKIES_FILE=/etc/secrets/cookies.txt`.
+
+Быстрее без файлов: вставить cookies строкой в base64 в переменную `COOKIES_B64`
+(**Environment → Add Environment Variable**). Бот сам декодирует её в
+`$DOWNLOAD_DIR/cookies.txt` при загрузке:
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("cookies.txt"))
+```
+
+Если бот отвечает `Sign in to confirm you're not a bot` на ссылку YouTube — это блокировка
+IP датацентра, API-ключ YouTube тут не помогает (он не отдаёт аудио). Порядок действий:
+`YT_PLAYER_CLIENT=android` или `tv`, затем **Clear build cache & deploy** (свежий yt-dlp),
+и только потом cookies. Cookies живут несколько недель, потом процедуру надо повторить.
 
 ## Архитектура
 

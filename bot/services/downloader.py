@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import shutil
 import tempfile
@@ -125,14 +126,16 @@ class MediaDownloader:
             async with aiohttp.ClientSession() as session:
                 targets, meta = await self._targets(session, request)
                 last_error: MediaDownloadError | None = None
+                tried: list[str] = []
 
                 for index, target in enumerate(targets):
                     try:
                         return await self._attempt(session, request, workdir, target, meta, tracker)
                     except MediaDownloadError as exc:
                         last_error = exc
+                        tried.append(target.split(":", 1)[0])
                         if index == len(targets) - 1:
-                            raise
+                            break
                         log.warning(
                             "Источник %s не сработал (%s), пробую следующий",
                             target.split(":", 1)[0],
@@ -140,7 +143,13 @@ class MediaDownloader:
                         )
                         self._clear_workdir(workdir)
 
-                raise last_error or MediaDownloadError("Не удалось получить файл")
+                if len(targets) == 1 and last_error is not None:
+                    raise last_error
+                raise MediaDownloadError(
+                    "Не нашёл трек ни в одном источнике ("
+                    + ", ".join(tried)
+                    + "). Попробуйте прислать ссылку SoundCloud или YouTube напрямую."
+                ) from last_error
         except BaseException:
             shutil.rmtree(workdir, ignore_errors=True)
             raise
@@ -283,6 +292,34 @@ class MediaDownloader:
 
     # -------------------------------------------------------------- download
 
+    def _cookies_path(self) -> Path | None:
+        """Файл cookies: сначала COOKIES_FILE, потом COOKIES_B64 из переменной.
+
+        Второй вариант удобнее на Render: cookies вставляются строкой в Environment,
+        без загрузки Secret File и ручного пути монтирования.
+        """
+        file = self._settings.cookies_file
+        if file is not None and file.exists():
+            return file
+
+        payload = self._settings.cookies_b64
+        if not payload:
+            return None
+        try:
+            data = base64.b64decode(payload, validate=False)
+        except Exception:  # noqa: BLE001
+            log.warning("COOKIES_B64 не декодируется в base64 — игнорирую")
+            return None
+
+        target = self._settings.download_dir / "cookies.txt"
+        try:
+            self._settings.download_dir.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        except OSError as exc:
+            log.warning("Не удалось записать cookies: %s", exc)
+            return None
+        return target
+
     def _base_opts(self) -> dict[str, Any]:
         opts: dict[str, Any] = {
             "quiet": True,
@@ -294,8 +331,8 @@ class MediaDownloader:
             "noplaylist": False,
             "consoletitle": False,
         }
-        cookies = self._settings.cookies_file
-        if cookies and cookies.exists():
+        cookies = self._cookies_path()
+        if cookies is not None:
             opts["cookiefile"] = str(cookies)
         if self._settings.ffmpeg_location:
             opts["ffmpeg_location"] = self._settings.ffmpeg_location
@@ -322,7 +359,9 @@ class MediaDownloader:
                 "paths": {"home": str(workdir)},
                 "outtmpl": {"default": template},
                 "noplaylist": not playlist_download,
-                "ignoreerrors": "only_download",
+                # Для одиночной загрузки ошибку не глотаем: иначе блокировка YouTube
+                # превращается в безликое «файлы не получены»
+                "ignoreerrors": "only_download" if is_playlist else False,
                 "concurrent_fragment_downloads": 4,
                 "writethumbnail": True,
                 "trim_file_name": 120,
