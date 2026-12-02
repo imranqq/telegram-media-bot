@@ -34,6 +34,29 @@ BLOCK_HINTS: tuple[str, ...] = (
     "cookies for the authentication",
     "failed to extract any player response",
     "http error 403",
+    # Страница проверки вместо плеера: cookies не подошли или клиент не тот
+    "page needs to be reloaded",
+    "needs to be reloaded",
+    "please reload",
+    "consent",
+    "unusual traffic",
+    "requires authentication",
+)
+
+# Ошибки, при которых замена источника бессмысленна: проблема в самом видео
+TERMINAL_HINTS: tuple[str, ...] = (
+    "private video",
+    "members-only",
+    "this video is unavailable",
+    "video unavailable",
+    "not available in your country",
+    "unsupported url",
+    "requested format is not available",
+    "no video formats found",
+    "ffmpeg",
+    "лимит бота",
+    "плейлист пуст",
+    "видео недоступно",
 )
 
 # Мусор из названий роликов, который мешает поиску на SoundCloud
@@ -87,6 +110,12 @@ def is_blocked(message: str) -> bool:
     """Отличает блокировку IP от «видео удалено» и прочих обычных ошибок."""
     lowered = (message or "").lower()
     return any(hint in lowered for hint in BLOCK_HINTS)
+
+
+def is_terminal(message: str) -> bool:
+    """True — замена на другой источник не поможет, проблема в самом видео."""
+    lowered = (message or "").lower()
+    return any(hint in lowered for hint in TERMINAL_HINTS)
 
 
 def clean_title(raw: str) -> str:

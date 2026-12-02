@@ -13,6 +13,12 @@ ERROR_HINTS: tuple[tuple[str, str], ...] = (
         "Подробнее — в README.",
     ),
     (
+        "page needs to be reloaded",
+        "YouTube подсунул страницу проверки вместо плеера. Обычно это значит, что cookies "
+        "неполные (нет LOGIN_INFO — экспорт без входа в аккаунт) или устарел yt-dlp. "
+        "Пришлите свежий cookies.txt после входа в аккаунт.",
+    ),
+    (
         "failed to extract any player response",
         "YouTube не отдал данные о видео — обычно это блокировка датацентра. "
         "Помогают cookies.txt или смена YT_PLAYER_CLIENT.",

@@ -19,7 +19,13 @@ MAX_BYTES = 512 * 1024
 MIN_ENTRIES = 3
 
 EXPIRY_COLUMN = 4
+NAME_COLUMN = 5
 COLUMNS_REQUIRED = 6
+
+# Без этих cookies YouTube считает запрос анонимным и снова просит подтверждение
+SESSION_COOKIES = {"SID", "SAPISID", "__Secure-1PSID", "__Secure-3PSID", "SSID", "HSID"}
+# Появляется только после входа в аккаунт Google
+LOGIN_COOKIE = "LOGIN_INFO"
 
 
 class CookieError(Exception):
@@ -31,12 +37,29 @@ class CookieInfo:
     path: Path
     entries: int
     expires: datetime | None
+    logged_in: bool = False
+    has_session: bool = False
 
     @property
     def expires_text(self) -> str:
         if self.expires is None:
             return "срок не указан"
         return self.expires.strftime("%d.%m.%Y")
+
+    @property
+    def weak_reason(self) -> str | None:
+        """Почему таких cookies может не хватить — для ответа в чат."""
+        if self.logged_in:
+            return None
+        if self.has_session:
+            return (
+                "в файле нет LOGIN_INFO: экспорт сделан до входа в аккаунт Google. "
+                "YouTube с такими cookies всё ещё может просить подтверждение"
+            )
+        return (
+            "в файле нет ни сессионных cookies, ни LOGIN_INFO — похоже, экспорт "
+            "сделан из приватного окна или без входа в аккаунт"
+        )
 
 
 def path(download_dir: Path) -> Path:
@@ -52,7 +75,7 @@ def inspect(file: Path) -> CookieInfo | None:
         rows = _rows(file.read_bytes())
     except CookieError:
         return None
-    return CookieInfo(path=file, entries=len(rows), expires=_latest_expiry(rows))
+    return _info(file, rows)
 
 
 def save(raw: bytes, download_dir: Path) -> CookieInfo:
@@ -66,8 +89,14 @@ def save(raw: bytes, download_dir: Path) -> CookieInfo:
     download_dir.mkdir(parents=True, exist_ok=True)
     target = path(download_dir)
     target.write_bytes(raw)
-    log.info("cookies сохранены: %s записей, %s", len(rows), target)
-    return CookieInfo(path=target, entries=len(rows), expires=_latest_expiry(rows))
+    info = _info(target, rows)
+    log.info(
+        "cookies сохранены: %s записей, вход в аккаунт: %s, %s",
+        info.entries,
+        "да" if info.logged_in else "нет",
+        target,
+    )
+    return info
 
 
 def has_cookies(download_dir: Path) -> bool:
@@ -91,6 +120,17 @@ def _rows(raw: bytes) -> list[list[str]]:
     if len(rows) < MIN_ENTRIES:
         raise CookieError("в файле почти нет cookies — похоже, экспорт не удался")
     return rows
+
+
+def _info(file: Path, rows: list[list[str]]) -> CookieInfo:
+    names = {row[NAME_COLUMN] for row in rows if len(row) > NAME_COLUMN}
+    return CookieInfo(
+        path=file,
+        entries=len(rows),
+        expires=_latest_expiry(rows),
+        logged_in=LOGIN_COOKIE in names,
+        has_session=bool(names & SESSION_COOKIES),
+    )
 
 
 def _latest_expiry(rows: list[list[str]]) -> datetime | None:

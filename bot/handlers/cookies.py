@@ -44,12 +44,14 @@ async def cmd_cookies(message: Message, settings: Settings) -> None:
         await message.answer(HOW_TO_TEXT, link_preview_options=NO_PREVIEW)
         return
 
-    text = (
-        f"Cookies на месте: {info.entries} записей, действуют до {info.expires_text}.\n"
-        "YouTube-ссылки должны качаться напрямую.\n\n"
-        "Если снова просит подтверждение — пришлите свежий cookies.txt."
-    )
-    await message.answer(text, link_preview_options=NO_PREVIEW)
+    lines = [f"Cookies на месте: {info.entries} записей, действуют до {info.expires_text}."]
+    if info.logged_in:
+        lines.append("Экспорт из аккаунта Google — YouTube-ссылки качаются напрямую.")
+    else:
+        lines.append(f"Но {info.weak_reason}.")
+        lines.append("Войдите в аккаунт на youtube.com и пришлите свежий cookies.txt.")
+    lines.append("Пока YouTube не пускает, бот подменяет источник на SoundCloud.")
+    await message.answer("\n\n".join(lines), link_preview_options=NO_PREVIEW)
 
 
 @router.message(F.document)
@@ -88,8 +90,21 @@ async def on_document(message: Message, bot: Bot, settings: Settings) -> None:
         )
         return
 
-    log.info("cookies приняты от user=%s: %s записей, до %s", user.id, info.entries, info.expires_text)
-    await message.answer(
-        f"Cookies приняты: {info.entries} записей, действуют до {info.expires_text}.\n"
-        "Присылайте ссылку YouTube — качаю напрямую, без замены на SoundCloud."
+    log.info(
+        "cookies приняты от user=%s: %s записей, вход: %s, до %s",
+        user.id,
+        info.entries,
+        "да" if info.logged_in else "нет",
+        info.expires_text,
     )
+
+    lines = [f"Cookies приняты: {info.entries} записей, действуют до {info.expires_text}."]
+    if info.weak_reason:
+        lines.append(f"Но {info.weak_reason}.")
+        lines.append(
+            "Войдите в аккаунт на youtube.com, обновите страницу и экспортируйте файл заново — "
+            "тогда в нём появится LOGIN_INFO."
+        )
+    else:
+        lines.append("Присылайте ссылку YouTube — качаю напрямую, без замены на SoundCloud.")
+    await message.answer("\n\n".join(lines))

@@ -40,12 +40,15 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".webp", ".png"}
 MAX_THUMBNAIL_BYTES = 190_000
 MEDIA_LIMIT_HINT = "Пришлите трек покороче или переключите формат звука на «Оригинал»."
 YOUTUBE_FALLBACK_NOTICE = (
-    "YouTube не отдал звук с сервера бота: просит подтвердить, что запрос не автоматический.\n"
+    "YouTube не отдал звук с сервера бота — не прошла проверка на автоматические запросы.\n"
     "Прислал тот же трек с SoundCloud."
 )
 
 # Базы поисковых запросов yt-dlp: к ним добавляется число результатов
 SEARCH_BASE = {"soundcloud": "scsearch", "youtube": "ytsearch"}
+
+# Запасные клиенты YouTube: у них разные проверки, один из них часто проходит
+YT_RETRY_CLIENTS: tuple[str, ...] = ("tv", "web_safari", "ios")
 
 
 class MediaDownloadError(Exception):
@@ -100,11 +103,13 @@ class MediaDownloader:
 
     # ------------------------------------------------------------------ probe
 
-    async def probe(self, url: str, *, flat: bool = True) -> dict[str, Any]:
-        return await asyncio.to_thread(self._probe_sync, url, flat)
+    async def probe(
+        self, url: str, *, flat: bool = True, client: str | None = None
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(self._probe_sync, url, flat, client)
 
-    def _probe_sync(self, url: str, flat: bool) -> dict[str, Any]:
-        opts = self._base_opts()
+    def _probe_sync(self, url: str, flat: bool, client: str | None = None) -> dict[str, Any]:
+        opts = self._base_opts(client)
         opts["skip_download"] = True
         if flat:
             opts["extract_flat"] = "in_playlist"
@@ -135,12 +140,13 @@ class MediaDownloader:
                 if result is not None:
                     return result
 
-                # YouTube с датацентрового IP часто отвечает «подтвердите, что вы не робот».
-                # Тогда по названию ролика ищем тот же трек на SoundCloud.
+                # YouTube с датацентрового IP часто отвечает «подтвердите, что вы не робот»
+                # или подсовывает страницу проверки. Тогда по названию ролика ищем тот же
+                # трек на SoundCloud. Если видео просто удалено — замена не нужна.
                 if (
                     request.platform is Platform.YOUTUBE
                     and last_error is not None
-                    and youtube.is_blocked(str(last_error))
+                    and not youtube.is_terminal(str(last_error))
                 ):
                     fallback = await self._soundcloud_fallback(
                         session, request, workdir, tracker
@@ -174,19 +180,67 @@ class MediaDownloader:
 
         for index, target in enumerate(targets):
             source = target.split(":", 1)[0]
-            try:
-                result = await self._attempt(session, request, workdir, target, meta, tracker)
-            except MediaDownloadError as exc:
-                last_error = exc
-                tried.append(source)
-                if index == len(targets) - 1:
-                    break
-                log.warning("Источник %s не сработал (%s), пробую следующий", source, exc)
+            result, error = await self._try_clients(
+                session, request, workdir, target, meta, tracker
+            )
+            if result is not None:
+                return result, None, tried
+
+            last_error = error or last_error
+            tried.append(source)
+            if index < len(targets) - 1:
+                log.warning("Источник %s не сработал (%s), пробую следующий", source, last_error)
                 self._clear_workdir(workdir)
-                continue
-            return result, None, tried
 
         return None, last_error, tried
+
+    async def _try_clients(
+        self,
+        session: aiohttp.ClientSession,
+        request: DownloadRequest,
+        workdir: Path,
+        target: str,
+        meta: spotify.TrackMeta | None,
+        tracker: Any | None,
+    ) -> tuple[DownloadResult | None, MediaDownloadError | None]:
+        """Перебирает клиенты YouTube: проверку «я не робот» проходит не каждый."""
+        last_error: MediaDownloadError | None = None
+
+        for client in self._clients_for(target):
+            try:
+                result = await self._attempt(
+                    session, request, workdir, target, meta, tracker, client
+                )
+            except MediaDownloadError as exc:
+                last_error = exc
+                # Другой клиент помогает только при блокировке: если видео удалено,
+                # перебирать клиентов бессмысленно
+                if not youtube.is_blocked(str(exc)):
+                    break
+                log.warning(
+                    "Клиент YouTube %s не подошёл (%s), пробую следующий",
+                    client or "по умолчанию",
+                    exc,
+                )
+                self._clear_workdir(workdir)
+                continue
+            return result, None
+
+        return None, last_error
+
+    def _clients_for(self, target: str) -> list[str | None]:
+        """Клиенты для цели: запасные нужны только для ссылок на YouTube."""
+        if "youtube.com" not in target and "youtu.be" not in target:
+            return [None]
+
+        configured = {
+            part.strip()
+            for part in (self._settings.yt_player_client or "").split(",")
+            if part.strip()
+        }
+        chain: list[str | None] = [None]
+        chain.extend(client for client in YT_RETRY_CLIENTS if client not in configured)
+        return chain
 
     async def _soundcloud_fallback(
         self,
@@ -241,12 +295,13 @@ class MediaDownloader:
         target: str,
         meta: spotify.TrackMeta | None,
         tracker: Any | None,
+        client: str | None = None,
     ) -> DownloadResult:
         """Одна попытка: анализ цели, загрузка, метаданные Spotify."""
-        info = await self.probe(target, flat=True)
+        info = await self.probe(target, flat=True, client=client)
         if info.get("_type") != "playlist" and not info.get("formats"):
             # flat-режим не отдал форматы — нужен полный анализ
-            info = await self.probe(target, flat=False)
+            info = await self.probe(target, flat=False, client=client)
 
         is_playlist = info.get("_type") == "playlist"
         entries = info.get("entries") or []
@@ -278,6 +333,7 @@ class MediaDownloader:
             playlist_download,
             target,
             tracker,
+            client,
         )
         if not items:
             raise MediaDownloadError("Файлы не получены: ссылка недоступна или удалена")
@@ -443,7 +499,7 @@ class MediaDownloader:
             return False
         return True
 
-    def _base_opts(self) -> dict[str, Any]:
+    def _base_opts(self, client: str | None = None) -> dict[str, Any]:
         opts: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
@@ -459,9 +515,11 @@ class MediaDownloader:
             opts["cookiefile"] = str(cookie_file)
         if self._settings.ffmpeg_location:
             opts["ffmpeg_location"] = self._settings.ffmpeg_location
-        client = self._settings.yt_player_client
-        if client:
-            opts["extractor_args"] = {"youtube": {"player_client": client.split(",")}}
+        preferred = client or self._settings.yt_player_client
+        if preferred:
+            clients = [part.strip() for part in preferred.split(",") if part.strip()]
+            if clients:
+                opts["extractor_args"] = {"youtube": {"player_client": clients}}
         return opts
 
     def _download_opts(
@@ -470,8 +528,9 @@ class MediaDownloader:
         workdir: Path,
         is_playlist: bool,
         playlist_download: bool,
+        client: str | None = None,
     ) -> dict[str, Any]:
-        opts = self._base_opts()
+        opts = self._base_opts(client)
         template = (
             "%(playlist_index)02d - %(title).100B [%(id)s].%(ext)s"
             if is_playlist
@@ -508,8 +567,9 @@ class MediaDownloader:
         playlist_download: bool,
         target: str,
         tracker: Any | None = None,
+        client: str | None = None,
     ) -> list[MediaItem]:
-        opts = self._download_opts(request, workdir, is_playlist, playlist_download)
+        opts = self._download_opts(request, workdir, is_playlist, playlist_download, client)
         if tracker is not None:
             opts["progress_hooks"] = [tracker.hook]
             opts["postprocessor_hooks"] = [tracker.postprocessor_hook]
